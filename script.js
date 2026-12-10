@@ -1,4 +1,443 @@
 // ==========================================================================
+// IMPRESIÓN DE FICHA CATASTRAL RURAL (DEFINIDA EN ÁMBITO GLOBAL)
+// ==========================================================================
+function obtenerValorRural(props, claves = []) {
+    if (!props) return "-";
+    const keys = Object.keys(props);
+
+    for (let c of claves) {
+        if (props[c] !== undefined && props[c] !== null && String(props[c]).trim() !== "") {
+            return String(props[c]).trim();
+        }
+    }
+
+    for (let c of claves) {
+        const cNorm = c.toLowerCase().replace(/[^a-z0-9]/g, "");
+        const encontrada = keys.find(k => k.toLowerCase().replace(/[^a-z0-9]/g, "").includes(cNorm));
+        if (encontrada && props[encontrada] !== undefined && props[encontrada] !== null && String(props[encontrada]).trim() !== "") {
+            return String(props[encontrada]).trim();
+        }
+    }
+
+    return "-";
+}
+
+function dibujarGeometriaEnCanvas(ctx, geometry, estilo = {}) {
+    if (!geometry || !geometry.coordinates) return;
+
+    const {
+        fillColor = null,
+        fillOpacity = 0.65,
+        strokeColor = '#334155',
+        lineWidth = 1.5,
+        dash = []
+    } = estilo;
+
+    const dibujarAnillo = (coords) => {
+        if (!coords || coords.length < 2) return;
+        coords.forEach((c, idx) => {
+            const pt = map.latLngToContainerPoint([c[1], c[0]]);
+            if (idx === 0) ctx.moveTo(pt.x, pt.y);
+            else ctx.lineTo(pt.x, pt.y);
+        });
+    };
+
+    ctx.save();
+    ctx.setLineDash(dash);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    if (geometry.type === 'Polygon') {
+        ctx.beginPath();
+        geometry.coordinates.forEach(anillo => {
+            dibujarAnillo(anillo);
+            ctx.closePath();
+        });
+        if (fillColor) {
+            ctx.globalAlpha = fillOpacity;
+            ctx.fillStyle = fillColor;
+            ctx.fill('evenodd');
+        }
+        if (strokeColor && lineWidth > 0) {
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = strokeColor;
+            ctx.lineWidth = lineWidth;
+            ctx.stroke();
+        }
+    } else if (geometry.type === 'MultiPolygon') {
+        geometry.coordinates.forEach(poly => {
+            ctx.beginPath();
+            poly.forEach(anillo => {
+                dibujarAnillo(anillo);
+                ctx.closePath();
+            });
+            if (fillColor) {
+                ctx.globalAlpha = fillOpacity;
+                ctx.fillStyle = fillColor;
+                ctx.fill('evenodd');
+            }
+            if (strokeColor && lineWidth > 0) {
+                ctx.globalAlpha = 1;
+                ctx.strokeStyle = strokeColor;
+                ctx.lineWidth = lineWidth;
+                ctx.stroke();
+            }
+        });
+    } else if (geometry.type === 'LineString') {
+        ctx.beginPath();
+        dibujarAnillo(geometry.coordinates);
+        ctx.globalAlpha = 0.9;
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = lineWidth;
+        ctx.stroke();
+    } else if (geometry.type === 'MultiLineString') {
+        geometry.coordinates.forEach(linea => {
+            ctx.beginPath();
+            dibujarAnillo(linea);
+            ctx.globalAlpha = 0.9;
+            ctx.strokeStyle = strokeColor;
+            ctx.lineWidth = lineWidth;
+            ctx.stroke();
+        });
+    }
+
+    ctx.restore();
+}
+
+function dibujarEtiquetaPillEnCanvas(ctx, x, y, texto, opciones = {}) {
+    if (!texto) return;
+    const {
+        font = 'bold 11px Arial, sans-serif',
+        bgColor = 'rgba(255, 255, 255, 0.92)',
+        borderColor = '#1e293b',
+        textColor = '#0f172a',
+        padX = 5,
+        padY = 3
+    } = opciones;
+
+    ctx.save();
+    ctx.font = font;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const w = ctx.measureText(texto).width + padX * 2;
+    const h = 16 + padY;
+    const rx = x - w / 2;
+    const ry = y - h / 2;
+
+    ctx.fillStyle = bgColor;
+    ctx.strokeStyle = borderColor;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    if (ctx.roundRect) {
+        ctx.roundRect(rx, ry, w, h, 3);
+    } else {
+        ctx.rect(rx, ry, w, h);
+    }
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = textColor;
+    ctx.fillText(texto, x, y + 0.5);
+    ctx.restore();
+}
+
+function capturarMapaRuralCanvasNativo(feature) {
+    const mapEl = document.getElementById('map');
+    if (!mapEl) return null;
+
+    const mapRect = mapEl.getBoundingClientRect();
+    const width = Math.max(1, Math.round(mapRect.width));
+    const height = Math.max(1, Math.round(mapRect.height));
+    const scale = 2; // Alta nitidez para impresión
+
+    const esParcelaSeleccionada = (layer) => {
+        if (!layer) return false;
+        if (layer === capaActivaRural) return true;
+        if (feature && layer.feature === feature) return true;
+        return false;
+    };
+
+    const renderizarPlano = (conTilesBase) => {
+        const canvas = document.createElement('canvas');
+        canvas.width = width * scale;
+        canvas.height = height * scale;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(scale, scale);
+
+        // 1. Fondo gris claro neutro
+        ctx.fillStyle = '#f1f5f9';
+        ctx.fillRect(0, 0, width, height);
+
+        // 2. Tiles del mapa base en escala de grises (solo nivel de zoom actual)
+        if (conTilesBase) {
+            const capasTilesActivas = [];
+            if (typeof satelitalActiva !== 'undefined' && satelitalActiva && typeof capaSatelital !== 'undefined' && capaSatelital) {
+                capaSatelital.eachLayer(sub => {
+                    if (map.hasLayer(sub)) capasTilesActivas.push(sub);
+                });
+            } else if (typeof capaOSM !== 'undefined' && capaOSM && map.hasLayer(capaOSM)) {
+                capasTilesActivas.push(capaOSM);
+            }
+
+            ctx.save();
+            if ('filter' in ctx) {
+                ctx.filter = 'grayscale(100%) brightness(1.03)';
+            }
+            capasTilesActivas.forEach(tileLayer => {
+                const levelEl = tileLayer._level && tileLayer._level.el ? tileLayer._level.el : null;
+                if (!levelEl) return;
+                const imgs = levelEl.querySelectorAll('img.leaflet-tile-loaded');
+                imgs.forEach(img => {
+                    if (!img.complete || img.naturalWidth === 0) return;
+                    const r = img.getBoundingClientRect();
+                    if (r.width <= 0 || r.height <= 0) return;
+                    const x = r.left - mapRect.left;
+                    const y = r.top - mapRect.top;
+                    if (x + r.width < 0 || y + r.height < 0 || x > width || y > height) return;
+                    ctx.drawImage(img, x, y, r.width, r.height);
+                });
+            });
+            ctx.restore();
+        }
+
+        // 3. Todas las parcelas vecinas en gris neutro (sin verde, amarillo ni rojo)
+        const dibujarCapaParcelasGris = (grupoCapa) => {
+            if (!grupoCapa || !map.hasLayer(grupoCapa) || typeof grupoCapa.eachLayer !== 'function') return;
+            grupoCapa.eachLayer(layer => {
+                if (esParcelaSeleccionada(layer)) return;
+                if (!layer.feature || !layer.feature.geometry) return;
+                dibujarGeometriaEnCanvas(ctx, layer.feature.geometry, {
+                    fillColor: '#cbd5e1',
+                    fillOpacity: 0.5,
+                    strokeColor: '#64748b',
+                    lineWidth: 1.2
+                });
+            });
+        };
+
+        dibujarCapaParcelasGris(capaParcelas);
+        dibujarCapaParcelasGris(capaParcelasCamino);
+
+        // 4. Caminos rurales en tono gris oscuro neutro si están visibles en el mapa
+        if (typeof capaCaminosRurales !== 'undefined' && capaCaminosRurales && map.hasLayer(capaCaminosRurales)) {
+            capaCaminosRurales.eachLayer(layer => {
+                if (!layer.feature || !layer.feature.geometry) return;
+                dibujarGeometriaEnCanvas(ctx, layer.feature.geometry, {
+                    strokeColor: '#64748b',
+                    lineWidth: 3,
+                    dash: [6, 6]
+                });
+            });
+        }
+        if (typeof capaCaminoResaltado !== 'undefined' && capaCaminoResaltado && map.hasLayer(capaCaminoResaltado)) {
+            capaCaminoResaltado.eachLayer(layer => {
+                if (!layer.feature || !layer.feature.geometry) return;
+                dibujarGeometriaEnCanvas(ctx, layer.feature.geometry, {
+                    strokeColor: '#475569',
+                    lineWidth: 4.5
+                });
+            });
+        }
+
+        // 5. ÚNICAMENTE el lote seleccionado resaltado en color encima de todo
+        if (feature && feature.geometry) {
+            dibujarGeometriaEnCanvas(ctx, feature.geometry, {
+                fillColor: '#ff0055',
+                fillOpacity: 0.85,
+                strokeColor: '#111111',
+                lineWidth: 3.5
+            });
+        }
+
+        // 6. Líneas y etiquetas de medición de lados de la parcela seleccionada
+        if (typeof capaSegmentosMedidos !== 'undefined' && capaSegmentosMedidos && map.hasLayer(capaSegmentosMedidos)) {
+            capaSegmentosMedidos.eachLayer(linea => {
+                if (typeof linea.getLatLngs !== 'function') return;
+                const latlngs = linea.getLatLngs();
+                if (!latlngs || latlngs.length < 2) return;
+                const p1 = map.latLngToContainerPoint(latlngs[0]);
+                const p2 = map.latLngToContainerPoint(latlngs[1]);
+
+                ctx.save();
+                ctx.beginPath();
+                ctx.moveTo(p1.x, p1.y);
+                ctx.lineTo(p2.x, p2.y);
+                ctx.strokeStyle = '#334155';
+                ctx.lineWidth = 2.5;
+                ctx.stroke();
+                ctx.restore();
+
+                const dist = latlngs[0].distanceTo(latlngs[1]);
+                const midX = (p1.x + p2.x) / 2;
+                const midY = (p1.y + p2.y) / 2;
+                dibujarEtiquetaPillEnCanvas(ctx, midX, midY, `${dist.toFixed(1)} m`, {
+                    font: 'bold 10px Arial, sans-serif',
+                    bgColor: 'rgba(255, 255, 255, 0.94)',
+                    borderColor: '#475569',
+                    textColor: '#0f172a',
+                    padX: 4,
+                    padY: 2
+                });
+            });
+        }
+
+        // 7. Etiqueta TGI ÚNICAMENTE del lote seleccionado
+        if (feature && feature.properties) {
+            const tgiTexto = obtenerValorRural(feature.properties, ["TGIRural", "TGI Rural", "TGI"]);
+            if (tgiTexto && tgiTexto !== "-" && capaActivaRural && typeof capaActivaRural.getBounds === 'function') {
+                const centerLatLng = capaActivaRural.getBounds().getCenter();
+                const ptCentro = map.latLngToContainerPoint(centerLatLng);
+                dibujarEtiquetaPillEnCanvas(ctx, ptCentro.x, ptCentro.y, tgiTexto, {
+                    font: 'bold 12px Arial, sans-serif',
+                    bgColor: 'rgba(255, 255, 255, 0.96)',
+                    borderColor: '#111111',
+                    textColor: '#111111',
+                    padX: 6,
+                    padY: 3
+                });
+            }
+        }
+
+        return canvas.toDataURL('image/png');
+    };
+
+    try {
+        return renderizarPlano(true);
+    } catch (e) {
+        console.warn("Canvas contaminado por CORS en tiles, generando plano vectorial en gris y color:", e);
+        return renderizarPlano(false);
+    }
+}
+
+async function capturarMapaRuralDataURL(feature) {
+    return capturarMapaRuralCanvasNativo(feature);
+}
+
+async function imprimirFichaRural() {
+    if (!parcelaActivaRural || !parcelaActivaRural.properties) {
+        alert("No hay ninguna parcela seleccionada para imprimir.");
+        return;
+    }
+
+    const p = parcelaActivaRural.properties;
+    const tgiRural = obtenerValorRural(p, ["TGIRural", "TGI Rural", "TGI"]);
+    const partida = obtenerValorRural(p, ["PARTIDA", "Partida"]);
+    const titular = obtenerValorRural(p, ["Tit. Nombre", "Titular", "Contribuyente"]);
+
+    const imgMapa = await capturarMapaRuralDataURL(parcelaActivaRural);
+
+    let filasCatastralesHtml = "";
+    for (let key in p) {
+        const kLow = key.toLowerCase();
+        const kNorm = kLow.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        if (kNorm.startsWith("nomenc")) continue;
+        if (kNorm.includes("periodos deuda") || kNorm.includes("total adeudado")) continue;
+        if (kNorm.includes("tit. nombre") || kNorm === "tit nombre" || kNorm === "titular") continue;
+        if (kNorm.includes("periodos judiciales")) continue;
+        if (kNorm.includes("deuda a la fecha")) continue;
+
+        let val = p[key];
+        if ((kLow.includes("importe") || kLow.includes("monto")) && typeof formatearMoneda === 'function') {
+            val = formatearMoneda(val);
+        }
+        filasCatastralesHtml += `
+            <p><strong>${key}:</strong> <span>${val !== null && val !== undefined && val !== "" ? val : "-"}</span></p>
+        `;
+    }
+
+    const logoSrc = new URL('logo.png', window.location.href).href;
+    const ventana = window.open('', '_blank', 'height=800,width=900');
+    if (!ventana) {
+        alert("Por favor, permita las ventanas emergentes en su navegador para imprimir.");
+        return;
+    }
+
+    ventana.document.write(`
+        <!DOCTYPE html>
+        <html lang="es">
+          <head>
+            <meta charset="UTF-8">
+            <title>Ficha Catastral Rural - TGI ${tgiRural}</title>
+            <style>
+              @page { size: A4 portrait; margin: 10mm; }
+              body { font-family: Arial, sans-serif; padding: 10px; margin: 0; color: #1e293b; background: #fff; }
+              .header-print { display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid #2c3e50; padding-bottom: 8px; margin-bottom: 12px; }
+              .header-print-left { display: flex; align-items: center; gap: 12px; }
+              .header-print-logo { height: 42px; width: auto; object-fit: contain; }
+              .header-print h1 { margin: 0; font-size: 18px; color: #2c3e50; }
+              .header-print span { font-size: 11px; color: #64748b; font-weight: bold; }
+              .ficha-seccion { background: #fff; border: 1px solid #cbd5e1; padding: 8px 12px; margin-bottom: 8px; border-radius: 4px; }
+              .bloque-identificacion { background: #f0f7ff; border: 1px solid #bae6fd; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+              .valor-ficha-bold, .valor-ficha-titular { font-weight: bold !important; color: #1d4ed8 !important; font-size: 13px; display: block; }
+              .label-ficha { font-size: 9px; text-transform: uppercase; color: #475569; font-weight: 700; display: block; }
+              .ficha-subtitulo { font-size: 12px; font-weight: bold; color: #1e293b; margin-bottom: 6px; border-bottom: 1px solid #3b82f6; text-transform: uppercase; padding-bottom: 2px; }
+              .ficha-grid-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; font-size: 12px; }
+              p { margin: 3px 0; }
+              .plano-box { border: 1px solid #cbd5e1; border-radius: 4px; padding: 8px; margin-top: 10px; text-align: center; }
+              .plano-box h3 { font-size: 11px; margin: 0 0 6px 0; text-align: left; color: #334155; text-transform: uppercase; }
+              .img-plano { width: 100%; max-height: 110mm; object-fit: contain; border: 1px solid #e2e8f0; }
+            </style>
+          </head>
+          <body>
+            <div class="header-print">
+              <div class="header-print-left">
+                <img src="${logoSrc}" alt="Logo" class="header-print-logo" onerror="this.style.display='none'" />
+                <div>
+                  <h1>Municipalidad de Rufino — Catastro Rural</h1>
+                  <span>Ficha Catastral y Plano de Ubicación</span>
+                </div>
+              </div>
+            </div>
+
+            <div style="background: #f8fafc; border: 1px solid #cbd5e1; padding: 10px; border-radius: 6px;">
+              <div class="ficha-seccion bloque-identificacion">
+                <div>
+                  <span class="label-ficha">TGI Rural</span>
+                  <span class="valor-ficha-bold"># ${tgiRural}</span>
+                </div>
+                <div>
+                  <span class="label-ficha">Partida</span>
+                  <span class="valor-ficha-bold">${partida}</span>
+                </div>
+                <div style="grid-column: span 2;">
+                  <span class="label-ficha">Titular</span>
+                  <span class="valor-ficha-titular">👤 ${titular}</span>
+                </div>
+              </div>
+
+              <div class="ficha-seccion" style="margin-bottom: 0;">
+                <div class="ficha-subtitulo">📍 Datos Catastrales Rurales</div>
+                <div class="ficha-grid-2col">
+                  ${filasCatastralesHtml}
+                </div>
+              </div>
+            </div>
+
+            ${imgMapa ? `
+              <div class="plano-box">
+                <h3>Plano Catastral de Ubicación</h3>
+                <img src="${imgMapa}" class="img-plano" alt="Plano Catastral Rural" />
+              </div>
+            ` : ''}
+          </body>
+        </html>
+    `);
+
+    ventana.document.close();
+    let yaImprimio = false;
+    const lanzarImpresion = () => {
+        if (yaImprimio || ventana.closed) return;
+        yaImprimio = true;
+        ventana.focus();
+        ventana.print();
+    };
+    ventana.onload = () => setTimeout(lanzarImpresion, 200);
+    setTimeout(lanzarImpresion, 600);
+}
+
+window.imprimirFichaRural = imprimirFichaRural;
+
+// ==========================================================================
 // CORRECCIÓN AUTOMÁTICA PARA ADVERTENCIAS DE FIREFOX (mozPressure / mozInputSource)
 // ==========================================================================
 if (typeof MouseEvent !== 'undefined') {
@@ -33,6 +472,8 @@ let graficoVisible = false;
 let topDeudoresVisible = false;
 let informeHectareasVisible = false;
 let capaCaminosRurales = null;
+let parcelaActivaRural = null;
+let capaActivaRural = null;
 
 // Variables para menú de caminos rurales y reportes
 let listaCaminosGlobal = [];
@@ -44,15 +485,21 @@ let caminoActualSeleccionado = null;
 
 // Capas base: OpenStreetMap y Satelital (Esri)
 let capaOSM = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    attribution: '&copy; OpenStreetMap'
+    attribution: '&copy; OpenStreetMap',
+    crossOrigin: 'anonymous'
 }).addTo(map);
 
 let capaSatelital = L.layerGroup([
     L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-        attribution: 'Tiles &copy; Esri'
+        attribution: 'Tiles &copy; Esri',
+        crossOrigin: 'anonymous'
     }),
-    L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}'),
-    L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}')
+    L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/{z}/{y}/{x}', {
+        crossOrigin: 'anonymous'
+    }),
+    L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+        crossOrigin: 'anonymous'
+    })
 ]);
 
 let satelitalActiva = false;
@@ -498,6 +945,8 @@ function seleccionarCaminoExacto(idCamino) {
             }
 
             layer.on('click', function(e) {
+                parcelaActivaRural = feature;
+                capaActivaRural = layer;
                 medirLadosDeParcela(feature);
 
                 let tablaHtml = `<table class="ficha-tabla" style="width:100%; border-collapse:collapse;">`;
@@ -830,6 +1279,8 @@ function renderizarCapaParcelas(idHoja, bounds, valorBuscadoOriginal) {
             }
 
             layer.on('click', function(e) {
+                parcelaActivaRural = feature;
+                capaActivaRural = layer;
                 medirLadosDeParcela(feature);
 
                 let tablaHtml = `<table class="ficha-tabla" style="width:100%; border-collapse:collapse;">`;
@@ -884,7 +1335,9 @@ function renderizarCapaParcelas(idHoja, bounds, valorBuscadoOriginal) {
 function cerrarPanelDatos() {
     document.getElementById('panel-datos-parcela').style.display = 'none';
     document.getElementById('contenido-tabla-datos').innerHTML = "";
-    document.getElementById('input-busqueda').value = ""; 
+    document.getElementById('input-busqueda').value = "";
+    parcelaActivaRural = null;
+    capaActivaRural = null;
 }
 
 // ==========================================================================
